@@ -1,4 +1,4 @@
-# Browser.HC: a text-mode web browser for Shrine
+# Laban: a text-mode web browser for Shrine
 
 A small browser written in HolyC for [Shrine](https://github.com/minexew/Shrine), a TempleOS-based OS. It is aimed at early and retro-friendly sites such as `theoldnet.com` and `oldavista.com`.
 
