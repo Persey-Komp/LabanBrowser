@@ -1,8 +1,8 @@
-# Laban: a text-mode web browser for Shrine
+# Browser.HC: a text-mode web browser for Shrine
 
-A small browser written in HolyC for [ShrineOS](https://github.com/minexew/Shrine), a TempleOS-based OS. It is aimed at early and retro-friendly sites such as `theoldnet.com` and `oldavista.com`.
+A small browser written in HolyC for [Shrine](https://github.com/minexew/Shrine), a TempleOS-based OS. It is aimed at early and retro-friendly sites such as `theoldnet.com` and `oldavista.com`.
 
-**Status:** early draft. It compiles and starts in Shrine 5.05. Page loading, forms, stylesheets and images have not fully been confirmed to work.
+**Status:** early draft. In Shrine 5.05, pages, links and GIF images load through the proxy. Forms and stylesheets are unconfirmed. The network can stop working after many connections until Shrine is rebooted.
 
 ## Requirements
 
@@ -57,6 +57,16 @@ Start the VM with `virsh -c qemu:///system start Shrine`. During boot you should
 
 3. When the VM shows `Wrote`, press **Esc**.
 
+## HTTPS proxy
+
+Before browsing, run this on the host and leave it open:
+
+```bash
+python3 proxy.py
+```
+
+It listens on `192.168.122.1:8080` (libvirt's default NAT network). To browse without it, set `BR_PROXY` to `FALSE` in `Browser.HC`.
+
 ## Running
 
 Enter these one at a time. The first compiles the browser and is needed once after each boot.
@@ -82,6 +92,7 @@ Type at the `>` prompt and press Enter.
 | `u` | Up one screen |
 | `b` | Back one page |
 | `r` | Reload |
+| `i` | Turn images off or on (then `r`) |
 | address | Open it |
 | `q` | Quit |
 
@@ -89,19 +100,19 @@ Type at the `>` prompt and press Enter.
 
 ## What it supports
 
-- **HTTP:** plain HTTP/1.0 with redirects. `https://` addresses are retried over HTTP.
+- **HTTP:** plain HTTP/1.0 with redirects. HTTPS sites work through `proxy.py`, which sends pages to the VM unencrypted.
 - **HTML:** headings, paragraphs, lists, preformatted text, links, frames (as links) and GET forms
 - **CSS:** linked, `<style>` and inline styles; tag, class and ID selectors; text and background color, centering, underline and hiding
 - **Images:** GIF only (first frame, with transparency), in 16 colors
 
 ## Limitations
 
-- No real HTTPS, JavaScript, cookies or POST forms
+- No HTTPS inside the VM, no JavaScript, cookies or POST forms
 - No JPEG, PNG or BMP (alt text is shown)
 - No fonts, margins, floats or descendant selectors such as `div p`
 - Forms prompt for the first text box only
 - No network timeout, so a stalled server can freeze the browser
-- Per page: 1 MB per download, 4000 lines, 600 links, 30 images, 200 CSS rules
+- Per page: 1 MB per download, 4000 lines, 600 links, 64 different images, 200 CSS rules
 
 ## Troubleshooting
 

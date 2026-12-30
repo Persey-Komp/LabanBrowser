@@ -6,6 +6,7 @@
 #define BR_MAX_LINKS 600
 #define BR_MAX_PAGE  0x100000
 #define BR_HIST      64
+#define BR_PROXY     TRUE   // go through proxy.py on the host (needed for HTTPS)
 
 U8 *br_lines[BR_MAX_LINES], *br_url[BR_MAX_LINKS], *br_field[BR_MAX_LINKS];
 U8 *br_hist[BR_HIST], *br_cur = NULL;
@@ -24,6 +25,9 @@ CBrStyle br_ss[64];
 U8 br_sn[1024], br_blank[256], *br_img[BR_MAX_LINES];
 CBrRule *br_rules[200];
 I64 br_sp = 0, br_nrules = 0, br_nimg = 0, br_pagebg = -1, br_center = 0;
+U8 *br_iurl[64], *br_ispr[64], *br_spr = NULL;
+I64 br_irows[64], br_nicache = 0, br_rows = 0;
+Bool br_netdown = FALSE, br_noimg = FALSE;
 U8 *br_action = NULL, *br_params = NULL, *br_text = NULL, *br_sel = NULL, *br_selval = NULL;
 
 // ---------- layout ----------
@@ -166,6 +170,9 @@ I64 BrDecode(U8 **pp)
       else if (!StrNICmp(p, "&gt;", 4)) c = '>';
       else if (!StrNICmp(p, "&quot;", 6)) c = '"';
       else if (!StrNICmp(p, "&nbsp;", 6)) c = ' ';
+      else if (!StrNICmp(p, "&ldquo;", 7) || !StrNICmp(p, "&rdquo;", 7)) c = '"';
+      else if (!StrNICmp(p, "&lsquo;", 7) || !StrNICmp(p, "&rsquo;", 7)) c = '\'';
+      else if (!StrNICmp(p, "&mdash;", 7) || !StrNICmp(p, "&ndash;", 7)) c = '-';
       else if (!StrNICmp(p, "&copy;", 6)) c = 'c';
       if (c) {
         *pp = semi + 1;
@@ -342,6 +349,22 @@ U0 BrEndForm()
 }
 
 // ---------- network ----------
+I64 BrConnectProxy()
+{
+  sockaddr_in addr;
+  I64 sock = socket(AF_INET, SOCK_STREAM);
+  if (sock < 0) return sock;
+  addr.sin_family = AF_INET;
+  addr.sin_port = htons(8080);
+  // the host as seen from a libvirt NAT VM: 192.168.122.1
+  addr.sin_addr.s_addr = 192 | 168 << 8 | 122 << 16 | 1 << 24;
+  if (connect(sock, &addr, sizeof(addr)) < 0) {
+    close(sock);
+    return -1;
+  }
+  return sock;
+}
+
 // Reads until the server closes, so Content-Length is not needed.
 U8 *BrDownload(U8 *url, I64 *len_out)
 {
@@ -356,7 +379,12 @@ U8 *BrDownload(U8 *url, I64 *len_out)
     *p = 0;
     port = Str2I64(p + 1);
   }
-  sock = create_connection(host, port);
+  if (BR_PROXY) {
+    sock = BrConnectProxy;
+    path = url; // a proxy takes the full address
+  }
+  else
+    sock = create_connection(host, port);
   if (sock <= 0) return NULL;
   req = MStrPrint("GET %s HTTP/1.0\r\nHost: %s\r\nUser-Agent: ShrineBrowser/1.0\r\n"
                   "Connection: close\r\n\r\n", path, host);
@@ -386,7 +414,11 @@ U8 *BrFetch(U8 *address, U8 **data, U8 **body, I64 *blen)
   I64 len, status, hops = 0;
   while (url && hops++ < 6) {
     d = BrDownload(url, &len);
-    if (!d) goto fail;
+    if (!d) {
+      "No connection. Check proxy.py, or reboot Shrine.\n";
+      br_netdown = TRUE;
+      goto fail;
+    }
     if (b = StrFind("\r\n\r\n", d)) {
       *b = 0;
       b += 4;
@@ -405,6 +437,7 @@ U8 *BrFetch(U8 *address, U8 **data, U8 **body, I64 *blen)
       Free(d);
       if (loc && !StrCmp(loc, url)) {
         Free(loc);
+        "This site requires HTTPS, which is not supported.\n";
         goto fail;
       }
       Free(url);
@@ -792,16 +825,9 @@ draw:
     for (y = 0; y < dh; y++)
       for (x = 0; x < dw; x++)
         dc->body[y * dc->width_internal + x] = map[pix[rows[y*scale] * w + x*scale]];
-    spr = DC2Sprite(dc);
+    br_spr = DC2Sprite(dc);
+    br_rows = (dh + 7) / 8;
     DCDel(dc);
-    BrBreak;
-    if (br_nlines + (dh + 7) / 8 < BR_MAX_LINES) {
-      br_img[br_nlines] = spr;
-      for (i = 0; i < (dh + 7) / 8; i++) br_lines[br_nlines++] = StrNew("");
-      br_nimg++;
-    }
-    else
-      Free(spr);
   }
   Free(rows);
   Free(pix);
@@ -810,18 +836,34 @@ draw:
   Free(stack);
 }
 
-// TRUE if the URL was a GIF
+// Downloads each image once per page. TRUE if nothing else is needed.
 Bool BrImage(U8 *address)
 {
   U8 *url, *data, *body;
-  I64 blen;
-  Bool gif;
-  if (!(url = BrFetch(address, &data, &body, &blen))) return FALSE;
-  gif = !StrNCmp(body, "GIF8", 4);
-  if (gif) BrGif(body, blen);
-  Free(data);
-  Free(url);
-  return gif;
+  I64 blen, i, j;
+  for (i = 0; i < br_nicache; i++)
+    if (!StrCmp(br_iurl[i], address)) break;
+  if (i == br_nicache) {
+    if (br_netdown || br_nicache >= 64) return FALSE;
+    br_spr = NULL;
+    br_rows = 0;
+    if (url = BrFetch(address, &data, &body, &blen)) {
+      if (!StrNCmp(body, "GIF8", 4)) BrGif(body, blen);
+      Free(data);
+      Free(url);
+    }
+    br_iurl[i] = StrNew(address);
+    br_ispr[i] = br_spr;
+    br_irows[i] = br_rows;
+    br_nicache++;
+  }
+  if (!br_ispr[i]) return FALSE;
+  BrBreak;
+  if (br_nlines + br_irows[i] < BR_MAX_LINES) {
+    br_img[br_nlines] = br_ispr[i];
+    for (j = 0; j < br_irows[i]; j++) br_lines[br_nlines++] = StrNew("");
+  }
+  return TRUE;
 }
 
 // ---------- HTML ----------
@@ -829,6 +871,7 @@ U0 BrCss(U8 *address)
 {
   U8 *url, *data, *body;
   I64 blen;
+  if (br_netdown) return;
   if (url = BrFetch(address, &data, &body, &blen)) {
     BrSheet(body, blen);
     Free(data);
@@ -902,7 +945,7 @@ U0 BrTag(U8 *t, Bool closing, U8 *a)
   }
   else if (!StrCmp(t, "img")) {
     if (!br_ss[br_sp].hide) {
-      if ((v = BrAttr(a, "src")) && br_nimg < 30) u = BrResolve(br_cur, v);
+      if ((v = BrAttr(a, "src")) && !br_noimg) u = BrResolve(br_cur, v);
       if (!u || !BrImage(u)) {
         name = BrAttr(a, "alt");
         BrText(" [");
@@ -1039,11 +1082,14 @@ U0 BrClearPage()
   while (br_nlines) {
     br_nlines--;
     Free(br_lines[br_nlines]);
-    Free(br_img[br_nlines]);
     br_img[br_nlines] = NULL;
   }
   while (br_nrules) Free(br_rules[--br_nrules]);
-  br_nimg = 0;
+  while (br_nicache) {
+    br_nicache--;
+    Free(br_iurl[br_nicache]);
+    Free(br_ispr[br_nicache]);
+  }
   br_sp = 0;
   br_pagebg = -1;
   br_center = 0;
@@ -1079,6 +1125,7 @@ Bool BrLoad(U8 *address, Bool remember=TRUE)
     Free(p);
   }
   "Loading...\n";
+  br_netdown = FALSE;
   if (first) url = BrFetch(first, &data, &body, &blen);
   Free(first);
   if (!url) {
@@ -1121,7 +1168,7 @@ U0 BrShow()
     if (br_img[i]) DocSprite(, br_img[i]);
     "%s\n", br_lines[i];
   }
-  "$$FG,8$$number=link  Enter=more  u=up  b=back  r=reload  q=quit  or type a URL$$FG$$\n";
+  "$$FG,8$$number=link  Enter=more  u=up  b=back  r=reload  i=images  q=quit  or type a URL$$FG$$\n";
 }
 
 U0 Browser(U8 *home="http://theoldnet.com/")
@@ -1154,6 +1201,12 @@ U0 Browser(U8 *home="http://theoldnet.com/")
         ok = BrLoad(u, FALSE);
         Free(u);
       }
+    }
+    else if (!StrCmp(cmd, "i")) {
+      br_noimg = !br_noimg;
+      if (br_noimg) "Images off. Press r to reload.\n";
+      else "Images on. Press r to reload.\n";
+      ok = FALSE;
     }
     else if (!StrCmp(cmd, "r")) {
       if (br_cur) {
