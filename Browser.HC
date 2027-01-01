@@ -27,7 +27,7 @@ CBrRule *br_rules[200];
 I64 br_sp = 0, br_nrules = 0, br_nimg = 0, br_pagebg = -1, br_center = 0;
 U8 *br_iurl[64], *br_ispr[64], *br_spr = NULL;
 I64 br_irows[64], br_nicache = 0, br_rows = 0;
-Bool br_netdown = FALSE, br_noimg = FALSE;
+Bool br_useproxy = BR_PROXY, br_netdown = FALSE, br_noimg = FALSE;
 U8 *br_action = NULL, *br_params = NULL, *br_text = NULL, *br_sel = NULL, *br_selval = NULL;
 
 // ---------- layout ----------
@@ -368,6 +368,7 @@ I64 BrConnectProxy()
 // Reads until the server closes, so Content-Length is not needed.
 U8 *BrDownload(U8 *url, I64 *len_out)
 {
+  I64 tries;
   U8 host[256], *path, *p, *req, *data, junk[1024];
   I64 port = 80, n, sock, got, len = 0;
   path = StrFirstOcc(url + 7, "/");
@@ -379,10 +380,17 @@ U8 *BrDownload(U8 *url, I64 *len_out)
     *p = 0;
     port = Str2I64(p + 1);
   }
-  if (BR_PROXY) {
-    sock = BrConnectProxy;
-    path = url; // a proxy takes the full address
+  sock = 0;
+  if (br_useproxy) {
+    for (tries = 0; tries < 3 && sock <= 0; tries++)
+      sock = BrConnectProxy;
+    if (sock <= 0) {
+      br_useproxy = FALSE; // only until the next page load
+      "Proxy unreachable, connecting directly.\n";
+    }
   }
+  if (sock > 0)
+    path = url; // a proxy takes the full address
   else
     sock = create_connection(host, port);
   if (sock <= 0) return NULL;
@@ -415,7 +423,7 @@ U8 *BrFetch(U8 *address, U8 **data, U8 **body, I64 *blen)
   while (url && hops++ < 6) {
     d = BrDownload(url, &len);
     if (!d) {
-      "No connection. Check proxy.py, or reboot Shrine.\n";
+      "No connection to that site.\n";
       br_netdown = TRUE;
       goto fail;
     }
@@ -1126,6 +1134,7 @@ Bool BrLoad(U8 *address, Bool remember=TRUE)
   }
   "Loading...\n";
   br_netdown = FALSE;
+  br_useproxy = BR_PROXY;
   if (first) url = BrFetch(first, &data, &body, &blen);
   Free(first);
   if (!url) {
